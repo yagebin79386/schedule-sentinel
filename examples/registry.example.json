@@ -1,0 +1,61 @@
+{
+  "_comment": "Every scheduled machine, declared once. The verifier proves each entry still matches reality; entries are the unit of ownership, so each states what it is for and who consumes its output.",
+  "settings": {
+    "jobs_state_path": "/var/lib/myrunner/jobs.json",
+    "owned_timer_prefixes": ["acme-"]
+  },
+  "machines": [
+    {
+      "id": "nightly-backup",
+      "scheduler": "crontab",
+      "host": "server-1",
+      "entry": "/usr/local/bin/backup.sh",
+      "schedule": "0 3 * * *",
+      "purpose": "Nightly off-site snapshot of the primary database.",
+      "heartbeat": {"kind": "file_mtime", "path": "/var/log/backup.log", "max_age_hours": 30},
+      "consumers": ["disaster recovery runbook"]
+    },
+    {
+      "id": "security-scan",
+      "scheduler": "crontab",
+      "host": "server-1",
+      "entry": "/usr/local/bin/scan-all.sh",
+      "schedule": "0 4 * * *",
+      "purpose": "Daily dependency and secret scan across deployed services.",
+      "heartbeat": {"kind": "unix_ts_file", "path": "/var/lib/scan/last_success", "max_age_hours": 30},
+      "consumers": ["security alert channel"],
+      "notes": "This is the machine the tool was built for: it once failed silently for 17 days after its entry path was renamed."
+    },
+    {
+      "id": "digest-agent",
+      "scheduler": "json-scheduler",
+      "host": "server-1",
+      "entry": "/opt/agents/digest.py",
+      "schedule": "0 8 * * 1",
+      "purpose": "Weekly agent run that summarises the week and files a review task.",
+      "heartbeat": {"kind": "json_jobs", "job": "digest-agent", "max_age_hours": 204},
+      "consumers": ["review queue"],
+      "notes": "Tolerance is one week plus a day: below one period, every ordinary late fire would alert."
+    },
+    {
+      "id": "metrics-rollup",
+      "scheduler": "systemd-timer",
+      "host": "server-1",
+      "unit": "acme-metrics.timer",
+      "entry": "/usr/local/bin/metrics-rollup",
+      "purpose": "Hourly aggregation feeding the ops dashboard.",
+      "heartbeat": {"kind": "systemd_timer", "unit": "acme-metrics.timer", "max_age_hours": 3},
+      "consumers": ["ops dashboard"]
+    },
+    {
+      "id": "laptop-sync",
+      "scheduler": "launchd",
+      "host": "laptop",
+      "entry": "/Users/me/bin/sync.sh",
+      "purpose": "Pushes local notes to the server when the laptop is awake.",
+      "heartbeat": {"kind": "none"},
+      "consumers": ["none — best-effort convenience sync"],
+      "notes": "Registered on another host, so this verifier skips it rather than counting it as healthy. --verbose lists what was skipped."
+    }
+  ]
+}

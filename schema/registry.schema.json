@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yagebin79386/schedule-sentinel/schema/registry.schema.json",
+  "title": "Scheduled-machine registry",
+  "description": "Every scheduled machine, declared once, so a verifier can prove each is still alive.",
+  "type": "object",
+  "required": ["machines"],
+  "properties": {
+    "settings": {
+      "type": "object",
+      "properties": {
+        "jobs_state_path": {
+          "type": "string",
+          "description": "JSON state file written by a job runner, read for machines with heartbeat kind 'json_jobs'."
+        },
+        "owned_timer_prefixes": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Unit-name prefixes that identify systemd timers as yours. Without this, drift detection would flag the distribution's own timers and bury the line that matters."
+        }
+      },
+      "additionalProperties": false
+    },
+    "machines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "scheduler", "host", "purpose", "consumers", "heartbeat"],
+        "properties": {
+          "id": {"type": "string", "description": "Unique, stable name for this machine."},
+          "scheduler": {"enum": ["crontab", "systemd-timer", "json-scheduler", "launchd", "other"]},
+          "host": {"type": "string", "description": "Host that runs it. The verifier skips machines belonging to another host rather than assuming they are healthy."},
+          "entry": {"type": "string", "description": "Executable the scheduler invokes. Checked for existence — the cheapest check, and the one that catches renamed-away paths."},
+          "unit": {"type": "string", "description": "systemd unit name, for scheduler 'systemd-timer'."},
+          "schedule": {"type": "string", "description": "Human-readable cadence. Documentation only; the verifier trusts heartbeats, not declared schedules."},
+          "purpose": {"type": "string", "description": "What this machine is for. Required: an entry nobody can explain is an entry nobody will maintain."},
+          "consumers": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Who or what uses the output. 'none' is a valid answer and is exactly what makes a dead-end lane visible as data."
+          },
+          "heartbeat": {
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+              "kind": {"enum": ["json_jobs", "file_mtime", "unix_ts_file", "systemd_timer", "none"]},
+              "path": {"type": "string", "description": "For 'file_mtime' and 'unix_ts_file'."},
+              "job": {"type": "string", "description": "For 'json_jobs': job name in the runner's state file. Defaults to the machine id."},
+              "unit": {"type": "string", "description": "For 'systemd_timer'."},
+              "max_age_hours": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "Staleness tolerance. Keep it above one period: below that, every ordinary late fire alerts and the reader learns to ignore the check."
+              }
+            }
+          },
+          "notes": {"type": "string"}
+        }
+      }
+    }
+  }
+}
