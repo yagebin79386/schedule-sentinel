@@ -157,7 +157,8 @@ pytest tests/
 
 ## Provenance
 
-Extracted from the operations layer of [Silicon Awakening](https://siliconawakening.tech), where it
+Extracted by [Ruiqi Tan](https://siliconawakening.tech/ruiqi-tan) from the operations layer of
+[Silicon Awakening](https://siliconawakening.tech), where it
 supervises around thirty scheduled machines across several schedulers. Generalised for release: the
 in-house job runner became the `json_jobs` adapter, and host identity became a flag.
 
