@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0] — Unreleased
+## [0.1.0] — 2026-12-08
 
 First release on PyPI. Until now the verifier was a single script copied from this repository;
 this release packages it and adds one check.
