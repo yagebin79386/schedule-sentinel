@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """schedule-sentinel — prove every scheduled machine is still alive.
 
 A checker that never fires is indistinguishable from a healthy system. That is
@@ -45,6 +44,8 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+
+__version__ = "0.1.0"
 
 RED, WARN = "RED", "WARN"
 
@@ -254,9 +255,12 @@ def check_drift(machines: list[dict], jobs: dict[str, dict],
 
 # ── entry point ────────────────────────────────────────────────────────────
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
+        prog="schedule-sentinel",
         description="Prove every registered scheduled machine is still alive.")
+    ap.add_argument("--version", action="version",
+                    version=f"%(prog)s {__version__}")
     ap.add_argument("--registry", required=True,
                     help="Path to the registry JSON file.")
     ap.add_argument("--host", required=True,
@@ -268,7 +272,7 @@ def main() -> int:
     ap.add_argument("--verbose", action="store_true",
                     help="Also list machines skipped because they belong to "
                          "another host.")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     try:
         registry = json.loads(Path(args.registry).read_text())

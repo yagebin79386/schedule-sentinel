@@ -9,19 +9,18 @@ fires-when-broken case AND a stays-quiet-when-healthy case.
 from __future__ import annotations
 
 import datetime as dt
-import importlib.util
 import json
 import os
+import re
 import time
+from importlib.resources import files
 from pathlib import Path
 
 import pytest
 
-_spec = importlib.util.spec_from_file_location(
-    "schedule_sentinel", Path(__file__).resolve().parents[1] / "schedule_sentinel.py")
-sentinel = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(sentinel)
+import schedule_sentinel as sentinel
 
+REPO = Path(__file__).resolve().parents[1]
 HOUR = 3600.0
 HOST = "server-1"
 
@@ -198,8 +197,7 @@ def test_only_owned_timers_are_flagged(monkeypatch):
 
 @pytest.fixture(scope="module")
 def example() -> dict:
-    return json.loads((Path(__file__).resolve().parents[1]
-                       / "examples" / "registry.example.json").read_text())
+    return json.loads((REPO / "examples" / "registry.example.json").read_text())
 
 
 def test_example_registry_is_well_formed(example):
@@ -221,3 +219,76 @@ def test_example_tolerances_leave_room_for_one_missed_run(example):
         if hb.get("kind") == "none":
             continue
         assert hb["max_age_hours"] >= 1.0, f"{m['id']}: tolerance too tight, will cry wolf"
+
+
+# ── the shipped schema: one copy, inside the package ──────────────────────
+
+@pytest.fixture(scope="module")
+def schema() -> dict:
+    return json.loads(files("schedule_sentinel")
+                      .joinpath("registry.schema.json").read_text())
+
+
+def test_schema_ships_inside_the_package(schema):
+    assert schema["required"] == ["machines"]
+
+
+def test_schema_enums_match_what_the_verifier_knows(schema):
+    """The schema and the verifier each list schedulers and heartbeat kinds; a
+    kind one accepts and the other does not is a registry that validates and
+    then gets reported as 'unknown heartbeat kind' — or the reverse."""
+    item = schema["properties"]["machines"]["items"]["properties"]
+    assert set(item["scheduler"]["enum"]) == sentinel.SCHEDULERS
+    assert set(item["heartbeat"]["properties"]["kind"]["enum"]) == sentinel.HEARTBEAT_KINDS
+
+
+# ── the command line ──────────────────────────────────────────────────────
+
+def _cli(tmp_path, monkeypatch, registry, *extra):
+    monkeypatch.setattr(sentinel, "crontab_lines", lambda: [])
+    monkeypatch.setattr(sentinel, "active_timer_units", lambda: set())
+    path = tmp_path / "registry.json"
+    path.write_text(registry if isinstance(registry, str) else json.dumps(registry))
+    return sentinel.main(["--registry", str(path), "--host", HOST, *extra])
+
+
+def test_cli_is_silent_and_exits_0_when_healthy(tmp_path, monkeypatch, capsys):
+    hb = tmp_path / "hb"
+    hb.write_text("x")
+    registry = {"machines": [machine(scheduler="crontab", heartbeat={
+        "kind": "file_mtime", "path": str(hb), "max_age_hours": 3})]}
+    assert _cli(tmp_path, monkeypatch, registry) == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_cli_prints_findings_and_exits_1(tmp_path, monkeypatch, capsys):
+    registry = {"machines": [machine(scheduler="crontab", entry="/nonexistent/x.sh",
+                                     heartbeat={"kind": "none"})]}
+    assert _cli(tmp_path, monkeypatch, registry) == 1
+    assert capsys.readouterr().out.startswith("RED\tm1: entry missing")
+
+
+def test_cli_exits_2_on_unreadable_registry(tmp_path, monkeypatch, capsys):
+    assert _cli(tmp_path, monkeypatch, "{not json") == 2
+    assert "registry unreadable" in capsys.readouterr().out
+
+
+def test_cli_reports_its_version(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        sentinel.main(["--version"])
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().out.strip() == f"schedule-sentinel {sentinel.__version__}"
+
+
+# ── release hygiene ───────────────────────────────────────────────────────
+
+def test_the_version_agrees_with_pyproject_and_the_changelog():
+    """Two files carry the version by hand and the changelog must document it;
+    a release where they disagree publishes one number and claims another."""
+    pyproject = (REPO / "pyproject.toml").read_text(encoding="utf-8")
+    in_pyproject = re.search(r'^version = "([^"]+)"', pyproject, re.M).group(1)
+    assert in_pyproject == sentinel.__version__, \
+        f"pyproject says {in_pyproject}, package says {sentinel.__version__}"
+    changelog = (REPO / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert f"[{sentinel.__version__}]" in changelog, \
+        f"CHANGELOG has no entry for {sentinel.__version__}"

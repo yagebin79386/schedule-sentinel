@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/yagebin79386/schedule-sentinel/schema/registry.schema.json",
+  "$id": "https://raw.githubusercontent.com/yagebin79386/schedule-sentinel/main/src/schedule_sentinel/registry.schema.json",
   "title": "Scheduled-machine registry",
   "description": "Every scheduled machine, declared once, so a verifier can prove each is still alive.",
   "type": "object",
