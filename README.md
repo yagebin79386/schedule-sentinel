@@ -1,10 +1,14 @@
 # schedule-sentinel
 
-**Prove every scheduled machine is still alive.** A registry of everything you run on a schedule,
-and a verifier that checks each declaration against reality — entry still on disk, heartbeat still
-fresh, and drift in both directions between the registry and the scheduler.
+A cron job that fails silently produces nothing, so you cannot detect it by waiting for output:
+declare every scheduled job once in a registry, then check each declaration against reality — the
+entry is still on disk, the heartbeat is fresh, the last run did not fail, and the scheduler and the
+registry still agree on what runs and when. schedule-sentinel is that registry and that verifier:
+open-source, self-hosted cron job monitoring, with no SaaS to ping and nothing to sign up for.
 
-Stdlib Python, no dependencies, read-only. Silent when healthy.
+**Prove every scheduled machine is still alive.** One registry for crontab, systemd timers, launchd
+and any job runner that writes a JSON state file. Stdlib Python, no dependencies, read-only. Silent
+when healthy.
 
 ---
 
@@ -30,7 +34,7 @@ gone quiet looks exactly like an autonomous system with nothing to report.
 
 ## How it works
 
-Every scheduled machine is declared once in a registry file. The verifier runs three checks:
+Every scheduled machine is declared once in a registry file. The verifier runs four checks:
 
 **1. The entry still exists.** The cheapest check, and the one that would have caught my 17-day
 outage on day one — the registered executable was simply not there any more.
@@ -47,21 +51,35 @@ spot accumulates in the first place: it runs, it may even fail, and nothing says
 The second direction is the one people forget. It is also the one that keeps the registry honest:
 an entry can only fall out of date silently if nothing compares it to what is actually scheduled.
 
+**4. The schedule still matches.** The registry says daily, the scheduler still runs it weekly.
+Registry and scheduler state usually change through different hands, and without this check the
+only symptom is a `stale` finding days later that points at the job instead of at the mismatch.
+
 ## Install
 
-Copy `schedule_sentinel.py` where you keep your operational scripts. It imports only the standard
-library and never writes anything.
+```bash
+pip install schedule-sentinel        # or: pipx install schedule-sentinel
+schedule-sentinel --version
+schedule-sentinel --registry registry.json --host "$(hostname)"
+```
+
+Python 3.9 or newer. It imports only the standard library and never writes anything. On a box
+without pip it is still a single file you can copy:
 
 ```bash
-curl -O https://raw.githubusercontent.com/yagebin79386/schedule-sentinel/main/schedule_sentinel.py
-chmod +x schedule_sentinel.py
+curl -o schedule_sentinel.py https://raw.githubusercontent.com/yagebin79386/schedule-sentinel/main/src/schedule_sentinel/__init__.py
+python3 schedule_sentinel.py --registry registry.json --host "$(hostname)"
 ```
 
 ## Usage
 
 ```bash
-./schedule_sentinel.py --registry registry.json --host "$(hostname)"
+schedule-sentinel --registry registry.json --host "$(hostname)"
 ```
+
+`python -m schedule_sentinel` does the same thing. Add `--jobs-state PATH` for a job runner's state
+file (or set `jobs_state_path` in the registry), and `--verbose` to list machines skipped because
+they belong to another host.
 
 Exit codes: **0** no findings, **1** findings printed, **2** the registry itself was unreadable.
 Findings go to stdout, one per line, as `SEVERITY<TAB>text` — easy to append to a daily health
@@ -71,6 +89,7 @@ report:
 RED	security-scan: entry missing — /usr/local/bin/scan-all.sh (registered by crontab, will fail every fire)
 RED	digest-agent: stale — last ran 190h ago, tolerance 204h
 WARN	unregistered crontab line: 0 4 * * * /opt/rogue/thing.sh
+WARN	nightly-backup: schedule drift — registry '0 3 * * *', crontab runs '0 5 * * *'
 ```
 
 A healthy run prints nothing at all. That is deliberate: a check that produces output on a clean
@@ -81,7 +100,12 @@ Run it from whatever already reports to you — a daily health script, a CI job,
 ## The registry
 
 One entry per scheduled machine. See [`examples/registry.example.json`](examples/registry.example.json)
-and [`schema/registry.schema.json`](schema/registry.schema.json).
+and the JSON Schema, [`registry.schema.json`](src/schedule_sentinel/registry.schema.json), which
+ships inside the package so your editor can validate against the installed version:
+
+```bash
+python -c "from importlib.resources import files; print(files('schedule_sentinel').joinpath('registry.schema.json').read_text())" > registry.schema.json
+```
 
 ```json
 {
@@ -121,14 +145,24 @@ Two required fields exist for human reasons rather than mechanical ones:
 | `none` | nothing — declared unobservable | best-effort machines you accept not supervising |
 
 `json_jobs` reads any runner that writes a JSON list of jobs carrying `name`, and optionally
-`enabled`, `last_status`, `last_run_at`, `created_at`, `last_error`. A bare list, `{"jobs": [...]}`
-and `{"jobs": {id: job}}` all parse.
+`enabled`, `last_status`, `last_run_at`, `created_at`, `last_error`, `schedule`. A bare list,
+`{"jobs": [...]}` and `{"jobs": {id: job}}` all parse.
 
 ### Tolerances
 
 `max_age_hours` should sit **above one period**. A weekly job needs more than 168 hours or every
 ordinary late fire alerts, and a check that cries wolf gets muted — which returns you to the exact
 condition this tool exists to prevent.
+
+### Schedules
+
+`schedule` is optional. When it is a 5-field cron expression or `every N[m|h]`, the verifier
+compares it with what the scheduler actually runs — the crontab line that invokes `entry`, or the
+`schedule` a JSON job runner records (a cron string, `{"expr": "..."}` or
+`{"kind": "interval", "minutes": N}`) — and reports `schedule drift` when they disagree.
+Expressions are compared as written, ignoring whitespace and case, so use the same form in both
+places: `1` and `mon` are not treated as equal. Anything else, like `weekly, after the backup`,
+stays documentation and is never guessed at. Liveness is still judged by the heartbeat.
 
 ## Design notes
 
@@ -143,6 +177,9 @@ Patterns this codifies, useful even if you never run this program:
   `--verbose`, never silently counted as passing.
 - **Flag only what you own.** Drift detection ignores timers outside `owned_timer_prefixes`.
   Reporting the distribution's own timers would bury the one line that matters.
+- **Compare only what is comparable.** Schedule drift checks cron expressions and fixed intervals.
+  Prose cadences and `@daily`-style macros are skipped rather than parsed into a guess, because a
+  guessed mismatch is a false alarm.
 - **Freeze the verifier.** If autonomous agents can edit their own supervisor, they can relax a
   tolerance or drop an entry and make their own breakage invisible. This file should sit in
   whatever tier of your system humans control.
@@ -150,10 +187,10 @@ Patterns this codifies, useful even if you never run this program:
 ## Tests
 
 ```bash
-pytest tests/
+pip install -e ".[dev]" && pytest
 ```
 
-19 tests, mostly about discrimination — see the note at the top of the test module.
+Mostly about discrimination — see the note at the top of the test module.
 
 ## Provenance
 
