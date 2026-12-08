@@ -193,6 +193,81 @@ def test_only_owned_timers_are_flagged(monkeypatch):
         "distribution timers are not ours; flagging them trains the reader to ignore drift"
 
 
+# ── check 4: schedule drift ───────────────────────────────────────────────
+
+def drift(monkeypatch, machines, jobs=(), crontab=()) -> list[tuple[str, str]]:
+    monkeypatch.setattr(sentinel, "crontab_lines", lambda: list(crontab))
+    findings: list[tuple[str, str]] = []
+    sentinel.check_schedule_drift(machines, {j["name"]: j for j in jobs},
+                                  findings, HOST)
+    return findings
+
+
+def test_registry_daily_but_job_weekly_is_drift(monkeypatch):
+    """The registry moved a job to daily, the live job stayed weekly, and the
+    only symptom was a 'stale' RED pointing at the job, not the mismatch."""
+    f = drift(monkeypatch, [machine(schedule="0 8 * * *")],
+              [job(schedule={"kind": "cron", "expr": "0 8 * * 1"})])
+    assert any(sev == "WARN" and "schedule drift" in msg and "'j1'" in msg
+               and "0 8 * * 1" in msg for sev, msg in f)
+
+
+def test_matching_schedules_are_quiet(monkeypatch):
+    f = drift(monkeypatch,
+              [machine(schedule="0 8 * * *"),
+               machine(id="m2", schedule="every 6h",
+                       heartbeat={"kind": "json_jobs", "job": "j2", "max_age_hours": 13}),
+               machine(id="m3", schedule="*/5 * * * *",
+                       heartbeat={"kind": "json_jobs", "job": "j3", "max_age_hours": 1})],
+              [job(schedule={"kind": "cron", "expr": "0  8 * * *"}),
+               job(name="j2", schedule={"kind": "interval", "minutes": 360}),
+               job(name="j3", schedule="*/5 * * * *")])
+    assert f == []
+
+
+def test_prose_schedules_are_not_guessed_at(monkeypatch):
+    f = drift(monkeypatch,
+              [machine(schedule="weekly Mon 06:50 UTC, chained with x.py")],
+              [job(schedule={"kind": "cron", "expr": "55 6 * * 1"})])
+    assert f == []
+
+
+def test_crontab_schedule_drift_discriminates(monkeypatch):
+    m = machine(scheduler="crontab", entry="/usr/local/bin/x.sh",
+                schedule="*/5 * * * *")
+    assert drift(monkeypatch, [m],
+                 crontab=["*/5 * * * * /usr/local/bin/x.sh >>/var/log/x 2>&1"]) == []
+    # Column-aligned crontabs are common; extra spaces are not drift.
+    assert drift(monkeypatch, [m],
+                 crontab=["*/5  *  *  *  *   /usr/local/bin/x.sh"]) == []
+    f = drift(monkeypatch, [m],
+              crontab=["*/15 * * * * /usr/local/bin/x.sh >>/var/log/x 2>&1"])
+    assert any(sev == "WARN" and "schedule drift" in msg and "*/15" in msg
+               for sev, msg in f)
+
+
+def test_crontab_entry_scheduled_twice_is_quiet_if_one_line_agrees(monkeypatch):
+    """One script, two crontab lines, two registry machines: each machine must
+    not be reported against the other's line."""
+    m = machine(scheduler="crontab", entry="/usr/local/bin/backup.sh",
+                schedule="0 3 * * *")
+    assert drift(monkeypatch, [m], crontab=[
+        "0 3 * * * /usr/local/bin/backup.sh",
+        "0 5 * * 0 /usr/local/bin/backup.sh --full"]) == []
+
+
+def test_crontab_macros_are_not_guessed_at(monkeypatch):
+    m = machine(scheduler="crontab", entry="/usr/local/bin/x.sh",
+                schedule="0 0 * * *")
+    assert drift(monkeypatch, [m], crontab=["@daily /usr/local/bin/x.sh"]) == []
+
+
+def test_schedule_drift_skips_other_hosts(monkeypatch):
+    f = drift(monkeypatch, [machine(host="laptop", schedule="0 8 * * *")],
+              [job(schedule="0 8 * * 1")])
+    assert f == []
+
+
 # ── the shipped example registry ──────────────────────────────────────────
 
 @pytest.fixture(scope="module")
@@ -292,3 +367,11 @@ def test_the_version_agrees_with_pyproject_and_the_changelog():
     changelog = (REPO / "CHANGELOG.md").read_text(encoding="utf-8")
     assert f"[{sentinel.__version__}]" in changelog, \
         f"CHANGELOG has no entry for {sentinel.__version__}"
+
+
+def test_cli_reports_schedule_drift(tmp_path, monkeypatch, capsys):
+    jobs_path = tmp_path / "jobs.json"
+    jobs_path.write_text(json.dumps({"jobs": [job(schedule="0 8 * * 1")]}))
+    registry = {"machines": [machine(schedule="0 8 * * *")]}
+    assert _cli(tmp_path, monkeypatch, registry, "--jobs-state", str(jobs_path)) == 1
+    assert "schedule drift" in capsys.readouterr().out

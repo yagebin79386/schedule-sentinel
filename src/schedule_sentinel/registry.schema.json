@@ -32,7 +32,7 @@
           "host": {"type": "string", "description": "Host that runs it. The verifier skips machines belonging to another host rather than assuming they are healthy."},
           "entry": {"type": "string", "description": "Executable the scheduler invokes. Checked for existence — the cheapest check, and the one that catches renamed-away paths."},
           "unit": {"type": "string", "description": "systemd unit name, for scheduler 'systemd-timer'."},
-          "schedule": {"type": "string", "description": "Human-readable cadence. Documentation only; the verifier trusts heartbeats, not declared schedules."},
+          "schedule": {"type": "string", "description": "Cadence. A 5-field cron expression or 'every N m|h' is compared with what the scheduler actually runs (crontab and json-scheduler machines) and reported as schedule drift when they disagree; any other text is documentation only. Liveness is still judged by the heartbeat, not by this field."},
           "purpose": {"type": "string", "description": "What this machine is for. Required: an entry nobody can explain is an entry nobody will maintain."},
           "consumers": {
             "type": "array",

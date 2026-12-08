@@ -15,7 +15,7 @@ in a registry file, and this program proves each declaration still matches
 reality. It is read-only and prints nothing when everything is healthy, so it
 can run from a daily health check without teaching the reader to ignore it.
 
-Three checks, in the order they catch things:
+Four checks, in the order they catch things:
 
   1. entry exists — the registered executable is still on disk. The cheapest
      check, and the one that would have caught the 17-day outage on day one.
@@ -26,6 +26,10 @@ Three checks, in the order they catch things:
      (lost registration: a `crontab -l | ... | crontab -` pipe has dropped
      lines before), and a scheduler entry the registry does not know about
      (an unowned machine, which is a supervisor blind spot).
+  4. schedule drift — the registry's cadence and the scheduler's disagree
+     (the registry moved a job to daily, the live job stayed weekly). Only
+     comparable schedules are compared: 5-field cron expressions and
+     `every N[m|h]`; prose is skipped rather than guessed at.
 
 Exit codes: 0 = no findings, 1 = findings printed, one per line as
 `SEVERITY<TAB>text`. 2 = the registry itself could not be read.
@@ -39,6 +43,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import re
 import subprocess
 import sys
 import time
@@ -64,7 +69,8 @@ def read_json_jobs(path: Path | None) -> dict[str, dict[str, Any]]:
     Accepts the three shapes job runners actually write: a bare list of job
     objects, {"jobs": [...]}, or {"jobs": {id: job}}. Each job is expected to
     carry `name`, and optionally `enabled`, `last_status`, `last_run_at`,
-    `created_at` (ISO-8601) and `last_error`.
+    `created_at` (ISO-8601), `last_error` and `schedule` (a cron string,
+    {"expr": "..."}, or {"kind": "interval", "minutes": N}).
     """
     if path is None:
         return {}
@@ -253,6 +259,87 @@ def check_drift(machines: list[dict], jobs: dict[str, dict],
                 findings.append((WARN, f"unregistered systemd timer: {unit}"))
 
 
+_CRON_EXPR = re.compile(r"^\S+(\s+\S+){4}$")
+_EVERY = re.compile(r"^every\s+(\d+)\s*([mh])$")
+
+
+def _norm_schedule(text: Any) -> str | None:
+    """Comparable form of a schedule, or None for prose ('weekly Mon …').
+
+    5-field cron expressions compare verbatim, whitespace-collapsed and
+    lower-cased; 'every 6h' and 'every 360m' both become 'every 360m'.
+    """
+    if not text:
+        return None
+    text = " ".join(str(text).split()).lower()
+    m = _EVERY.match(text)
+    if m:
+        n = int(m.group(1)) * (60 if m.group(2) == "h" else 1)
+        return f"every {n}m"
+    return text if _CRON_EXPR.match(text) else None
+
+
+def _job_schedule(job: dict[str, Any]) -> str | None:
+    """The cadence a job runner reports for one job, if comparable."""
+    sched = job.get("schedule")
+    if isinstance(sched, dict):
+        if sched.get("kind") == "interval" and sched.get("minutes"):
+            try:
+                return f"every {int(sched['minutes'])}m"
+            except (TypeError, ValueError):
+                return None
+        return _norm_schedule(sched.get("expr") or sched.get("display"))
+    return _norm_schedule(job.get("schedule_display") or sched)
+
+
+def _crontab_schedule(line: str) -> str | None:
+    """The five time fields of a crontab line; None for @-macros."""
+    fields = line.split()
+    if len(fields) < 6 or fields[0].startswith("@"):
+        return None
+    return _norm_schedule(" ".join(fields[:5]))
+
+
+def check_schedule_drift(machines: list[dict], jobs: dict[str, dict],
+                         findings: list[tuple[str, str]], host: str) -> None:
+    """The registry says one cadence, the scheduler runs another.
+
+    The registry once moved a weekly job to daily and tightened its tolerance,
+    but the live job stayed weekly: job-runner state sits outside whatever
+    deploys the registry, and nothing compared the two. The only symptom was a
+    'stale' RED days later that pointed at the job, not at the mismatch.
+    Prose schedules are skipped rather than guessed at.
+    """
+    crontab: list[str] | None = None
+    for m in machines:
+        if m.get("host") != host:
+            continue
+        want = _norm_schedule(m.get("schedule"))
+        if want is None:
+            continue
+        mid = m["id"]
+        if m.get("scheduler") == "json-scheduler":
+            name = (m.get("heartbeat") or {}).get("job") or mid
+            job = jobs.get(name)
+            have = _job_schedule(job) if job else None
+            if have is not None and have != want:
+                findings.append((WARN, f"{mid}: schedule drift — registry "
+                                       f"'{want}', scheduler job '{name}' runs "
+                                       f"'{have}'"))
+        elif m.get("scheduler") == "crontab" and m.get("entry") \
+                and _CRON_EXPR.match(want):
+            if crontab is None:
+                crontab = crontab_lines()
+            haves = [h for h in (_crontab_schedule(ln) for ln in crontab
+                                 if m["entry"] in ln) if h is not None]
+            # The same script may be scheduled more than once on purpose, as
+            # separate machines; drift only if none of its lines agree.
+            if haves and want not in haves:
+                findings.append((WARN, f"{mid}: schedule drift — registry "
+                                       f"'{want}', crontab runs "
+                                       f"'{', '.join(haves)}'"))
+
+
 # ── entry point ────────────────────────────────────────────────────────────
 
 def main(argv: list[str] | None = None) -> int:
@@ -292,6 +379,7 @@ def main(argv: list[str] | None = None) -> int:
     for m in machines:
         check_machine(m, jobs, now, findings, args.host)
     check_drift(machines, jobs, findings, prefixes)
+    check_schedule_drift(machines, jobs, findings, args.host)
 
     if args.verbose:
         skipped = [m["id"] for m in machines if m.get("host") != args.host]
