@@ -1,0 +1,62 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "schedule-sentinel"
+version = "0.1.0"
+description = "Open-source, self-hosted cron job monitoring without a SaaS: a registry of every scheduled job plus a verifier that catches jobs failing silently, missed heartbeats and crontab drift."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { file = "LICENSE" }
+authors = [{ name = "Ruiqi Tan" }]
+keywords = [
+    "cron",
+    "cron-monitoring",
+    "crontab",
+    "dead-mans-switch",
+    "heartbeat",
+    "systemd-timers",
+    "scheduled-jobs",
+    "monitoring",
+    "observability",
+    "self-hosted",
+    "ai-agents",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Monitoring",
+    "Topic :: System :: Systems Administration",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]
+
+[project.scripts]
+schedule-sentinel = "schedule_sentinel:main"
+
+[project.urls]
+Homepage = "https://github.com/yagebin79386/schedule-sentinel"
+Source = "https://github.com/yagebin79386/schedule-sentinel"
+Issues = "https://github.com/yagebin79386/schedule-sentinel/issues"
+Changelog = "https://github.com/yagebin79386/schedule-sentinel/blob/main/CHANGELOG.md"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/schedule_sentinel"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
